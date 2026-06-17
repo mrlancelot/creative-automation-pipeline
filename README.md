@@ -12,37 +12,62 @@ See [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) for the design rationale.
 ## Runs with zero API keys
 
 By default (no `.env`) the app is fully offline: a deterministic **stub ideation** stands in
-for Gemini, and **Pillow placeholders** stand in for Replicate heroes. The whole 4-step flow
-works end-to-end — ideal for the demo. Add keys to switch on the real models (see below).
+for Gemini, and **Pillow placeholders** stand in for Replicate heroes. The whole flow works
+end-to-end with **no keys, no accounts, no network** — ideal for a quick review. Add keys later
+to switch on the real models (see [Enabling the real models](#enabling-the-real-models)).
 
-## How to run
+## Prerequisites
 
-**Backend** (Python 3.10+):
+- **Python 3.10+** and **Node 20+** (Vite 7 / Tailwind v4 need Node ≥ 20.19).
+- That's it — no API keys required to run and review.
+
+## Quick start (one command)
+
+From the repo root, this creates the Python venv, installs backend + frontend deps, and starts
+**both** servers (backend on `:8000`, frontend on `:5173`):
+
+```bash
+# macOS / Linux
+./run.sh
+
+# Windows (PowerShell)
+.\run.ps1
+```
+
+Then open **http://localhost:5173**, click **Start a campaign**, and upload a sample brief from
+[`tests/`](./tests) (`brief.json` or `brief.yaml`) — review the 3 grid layouts per product, tweak
+the copy, then **Confirm & generate**. Stop both servers with `Ctrl-C`.
+
+## Manual start (two terminals)
+
+If you'd rather run them separately:
+
+**Terminal 1 — backend** (Python 3.10+):
 ```bash
 cd backend
-python -m venv .venv && source .venv/Scripts/activate   # Windows; use bin/activate on macOS/Linux
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-pytest                       # optional: deterministic self-checks
-fastapi dev src/api.py       # serves on http://127.0.0.1:8000
+pytest                             # optional: 5 deterministic self-checks, no keys needed
+PYTHONPATH=src uvicorn api:app --reload --port 8000
 ```
-> Windows + legacy console: if `fastapi dev` errors printing its startup banner
-> (`UnicodeEncodeError`), run with UTF-8: `set PYTHONUTF8=1` first, or use uvicorn directly:
-> `set PYTHONPATH=src && uvicorn api:app --reload`.
+> **Use the venv** (don't `pip install` into a global Python) — it pins compatible FastAPI/Starlette
+> versions. On Windows, `set PYTHONUTF8=1` first if the console errors on a Unicode banner.
 
-**Frontend** (Node 18+):
+**Terminal 2 — frontend** (Node 20+):
 ```bash
 cd frontend
 npm install
-npm run dev                  # http://localhost:5173  (proxies /api → :8000)
+npm run dev                        # http://localhost:5173  (proxies /api → :8000)
 ```
 
-Open http://localhost:5173 → **Start a campaign** → upload
-[`campaign_brief.example.yaml`](./campaign_brief.example.yaml) → review the ideation cards →
-**Confirm & generate**.
+## Enabling the real models
 
-**Real models** — copy `.env.example` to `.env` and set keys:
+Copy `.env.example` to `.env` (at the repo root) and set either or both keys — no code change needed:
 - `OPENROUTER_API_KEY` → live Gemini ideation (`OPENROUTER_MODEL`, default `google/gemini-3.1-pro-preview`).
-- `REPLICATE_API_TOKEN` → real hero images (`REPLICATE_MODEL`, default `black-forest-labs/flux-schnell`; swap it to prove a vendor change needs no code edit).
+- `REPLICATE_API_TOKEN` → real hero images (`REPLICATE_MODEL`, default `black-forest-labs/flux-schnell`;
+  see the [model-swap table](#model-swap-no-code-change-via-replicate_model) — swap it to prove a vendor
+  change needs no edit).
 
 ## Example input → output
 
@@ -57,6 +82,33 @@ report (counts, reused vs generated, brand/legal pass, estimated cost). Rows are
 sqlite3 backend/campaigns.db \
   "select product, aspect_ratio, locale, reused, brand_pass, legal_pass from creatives;"
 ```
+
+## Grid layout ideation (making "ideation is hard" concrete)
+
+Instead of a single opaque image prompt, Gemini drafts **3 grid layouts per product**. Each layout
+places four element types — **logo / headline / product / CTA** — onto a **3×3 design grid**
+(`{kind, row, col, rowspan, colspan}`). You **see and pick** one per product in the UI (rendered as
+a live mini grid). The chosen layout then drives two things:
+
+1. It's **rasterized to a labeled wireframe PNG and passed as a reference image** to the image model,
+   so the hero leaves negative space where the overlays go.
+2. It sets the deterministic **Pillow** placement — each element is rendered into its cell (headline
+   band, CTA pill, logo) — so the 3 layouts yield *visibly different, exact* creatives. Copy and CTA
+   are rendered by Pillow, never the image model.
+
+The 3×3 layout **auto-remaps** to each ratio's grid — `1:1`→3×3, `9:16`→4×3, `16:9`→3×4 — so
+portrait/landscape get finer placement from one authored design. Text-to-image models don't take a
+wireframe as precise structural conditioning, but `flux-2-klein-4b`/`nano-banana-2` accept reference
+images so it genuinely guides them; `flux-schnell` has no reference input and falls back to
+prompt-only steering (the layout is also summarized into the text prompt).
+
+### Model swap (no code change), via `REPLICATE_MODEL`
+
+| Model | Speed/cost | Reference-image input |
+|-------|-----------|-----------------------|
+| `black-forest-labs/flux-schnell` (default) | fast/cheap | — (prompt only) |
+| `black-forest-labs/flux-2-klein-4b` | ~0.5s, cheap | ✅ `images` |
+| `google/nano-banana-2` | higher quality | ✅ `image_input` |
 
 ## Key design decisions
 

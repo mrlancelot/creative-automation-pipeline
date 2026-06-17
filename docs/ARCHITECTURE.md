@@ -46,6 +46,25 @@ on Confirm:       ─▶ POST /api/campaigns/{id}/generate  (sync)
 absent → a Pillow placeholder. So the whole app (and the demo video) runs end-to-end with zero
 keys/credits, and the real backend turns on by setting the token. No interface, just the branch.
 
+## Grid layout ideation + reference-image conditioning
+Ideation is the hard, subjective step, so we make it concrete. Per product Gemini returns **3 grid
+layouts**, each placing four element types (logo / headline / product / cta) as structured `cells`
+(`{kind, row, col, rowspan, colspan}`) on a **3×3 design grid**, plus a negative-space `note`. The
+LLM emits *structured cells* (not hand-drawn ASCII — far more reliable); we render the wireframe. The
+user picks one in step 3, then the pick flows two ways:
+- **Probabilistic:** the chosen grid is rasterized to a labeled wireframe (`pipeline.layout_wireframe`)
+  and passed as a **reference image** to models that accept one (`flux-2-klein-4b` → `images`,
+  `nano-banana-2` → `image_input`); `flux-schnell` has no such input and falls back to prompt-only
+  (the layout is also summarized into the prompt via `describe_cells`). A small substring map
+  (`_REF_KEY`) picks the right input key — `# ponytail` lookup, not a provider class.
+- **Deterministic:** `compose()` remaps the 3×3 cells onto the ratio's grid (`GRIDS`: 1:1→3×3,
+  9:16→4×3, 16:9→3×4) and renders each element into its box — headline band, CTA pill, logo. The
+  3 layouts produce visibly different but exact creatives. Copy is rendered by Pillow, never the model.
+
+`REPLICATE_MODEL` swaps the image backend with no code change (flux-schnell · flux-2-klein-4b ·
+nano-banana-2); the hero is still generated once per product and composed across all ratios (ROI).
+The frontend is **React + Tailwind v4** (Adobe-red app chrome; the demo brand red lives in creatives).
+
 ## Agent design — tools = the brief's goals & pain points
 One Pydantic AI agent (Gemini 3.1 Pro via OpenRouter). Its toolset maps to the brief's
 business goals (G) and pain points (P); the LLM uses the ideation/localize tools in step 3,

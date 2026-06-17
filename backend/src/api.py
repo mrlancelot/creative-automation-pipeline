@@ -105,9 +105,15 @@ def generate(campaign_id: int, ideation: dict) -> dict:  # sync: blocking Replic
     _brief(campaign_id)  # 404 if unknown
     rows = []
     hero_cache: dict = {}  # per-run: one hero per product, composed into all variants
+    ref_cache: dict = {}   # per-run: one 1:1 grid wireframe per product (reference image)
     for job in pipeline.expand(ideation):
-        hero, reused = pipeline.generate_hero(job["product"], job["image_prompt"], hero_cache)
-        png = pipeline.compose(hero, job["ratio"], job["headline"])
+        key = job["product"]
+        if key not in ref_cache:
+            ref_cache[key] = pipeline.layout_wireframe(job["cells"], "1:1") if job["cells"] else None
+        hero, reused = pipeline.generate_hero(job["product"], job["image_prompt"],
+                                              hero_cache, ref_cache[key])
+        png = pipeline.compose(hero, job["ratio"],
+                               {"headline": job["headline"], "cta": job["cta"]}, job["cells"])
         brand = pipeline.brand_check(png)
         legal = pipeline.legal_check(job["headline"])
         path = pipeline.write_creative(campaign_id, job["product"], job["ratio"],

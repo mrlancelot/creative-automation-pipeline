@@ -24,8 +24,16 @@ OUTPUT = BASE.parent / "output"  # repo-root/output, outside backend/
 # 1:1, 9:16, 16:9 — the three required aspect ratios, in pixels.
 RATIOS = {"1:1": (1080, 1080), "9:16": (1080, 1920), "16:9": (1920, 1080)}
 
+# Per-ratio design grid (rows, cols). Layouts are authored on the square 3×3 and remapped onto
+# these so portrait/landscape get finer placement (more rows / more cols).
+GRIDS = {"1:1": (3, 3), "9:16": (4, 3), "16:9": (3, 4)}
+
 # Default per-image GenAI cost estimate (USD) for the ROI report. flux-schnell ballpark.
 COST_PER_IMAGE = 0.003
+
+# Replicate reference-image input key per model family (flux-schnell has none).
+# ponytail: tiny substring lookup, not a provider class — add a row when a new model lands.
+_REF_KEY = {"nano-banana": "image_input", "flux-2": "images"}
 
 
 def slugify(name: str) -> str:
@@ -83,11 +91,14 @@ def _placeholder(text: str, size=(1024, 1024)) -> bytes:
     return buf.getvalue()
 
 
-def generate_hero(product: str, prompt: str, cache: dict) -> tuple[bytes, bool]:
+def generate_hero(product: str, prompt: str, cache: dict, ref_png: bytes | None = None
+                  ) -> tuple[bytes, bool]:
     """Reuse a provided asset if present, else generate once per run. Returns (png, reused).
 
     `cache` dedups within a run so a product's hero is generated once and reused across all
     its ratios/locales (the "generate once, compose many" win — G4 ROI/spend, P5).
+    `ref_png` (the rasterized layout wireframe) is passed to models that accept a reference
+    image; on models that don't (flux-schnell), it's ignored and the prompt steers alone.
     """
     slug = slugify(product)
     if slug in cache:
@@ -100,7 +111,11 @@ def generate_hero(product: str, prompt: str, cache: dict) -> tuple[bytes, bool]:
         import replicate  # lazy: only needed on the paid path
 
         model = os.getenv("REPLICATE_MODEL", "black-forest-labs/flux-schnell")
-        out = replicate.run(model, input={"prompt": prompt, "num_outputs": 1})
+        inp = {"prompt": prompt}  # common to every model; drop num_outputs (flux defaults to 1)
+        ref_key = next((v for k, v in _REF_KEY.items() if k in model), None)
+        if ref_key and ref_png:
+            inp[ref_key] = [io.BytesIO(ref_png)]  # layout wireframe as composition reference
+        out = replicate.run(model, input=inp)
         png = out[0].read() if isinstance(out, list) else out.read()
         result = (png, False)
     else:
@@ -108,6 +123,50 @@ def generate_hero(product: str, prompt: str, cache: dict) -> tuple[bytes, bool]:
 
     cache[slug] = result
     return result
+
+
+# --- layout grid: remap, describe, rasterize (G1 · P1) -----------------------
+
+def _remap_cell(cell: dict, rows: int, cols: int) -> tuple[float, float, float, float]:
+    """Scale a 3×3-authored cell onto a (rows, cols) grid → fractional (top, left, h, w) box."""
+    r0 = round(cell["row"] * rows / 3)
+    c0 = round(cell["col"] * cols / 3)
+    r1 = min(rows, max(r0 + 1, round((cell["row"] + cell.get("rowspan", 1)) * rows / 3)))
+    c1 = min(cols, max(c0 + 1, round((cell["col"] + cell.get("colspan", 1)) * cols / 3)))
+    return r0 / rows, c0 / cols, (r1 - r0) / rows, (c1 - c0) / cols
+
+
+_CELL_POS = {(0, 0): "top-left", (0, 1): "top", (0, 2): "top-right",
+             (1, 0): "left", (1, 1): "center", (1, 2): "right",
+             (2, 0): "bottom-left", (2, 1): "bottom", (2, 2): "bottom-right"}
+
+
+def describe_cells(cells: list[dict]) -> str:
+    """Plain-text layout summary appended to the image prompt (steers models without a ref image)."""
+    parts = [f"{c['kind']} {_CELL_POS.get((c['row'], c['col']), 'center')}" for c in cells]
+    return "; ".join(parts)
+
+
+_CELL_FILL = {"logo": (255, 209, 0), "headline": (228, 0, 43),
+              "product": (120, 120, 120), "cta": (0, 122, 255)}
+
+
+def layout_wireframe(cells: list[dict], ratio: str, size: int = 768) -> bytes:
+    """Rasterize the grid layout to a labeled-box PNG — the reference image for ref-capable models."""
+    rows, cols = GRIDS[ratio]
+    ar = RATIOS[ratio]
+    w, h = (size, round(size * ar[1] / ar[0])) if ar[0] >= ar[1] else (round(size * ar[0] / ar[1]), size)
+    img = Image.new("RGB", (w, h), "white")
+    d = ImageDraw.Draw(img)
+    for c in cells:
+        top, left, ch, cw = _remap_cell(c, rows, cols)
+        box = [left * w, top * h, (left + cw) * w, (top + ch) * h]
+        d.rectangle(box, outline=_CELL_FILL.get(c["kind"], (0, 0, 0)), width=4)
+        d.text((box[0] + 6, box[1] + 6), c["kind"].upper(), font=_font(max(14, h // 28)),
+               fill=(0, 0, 0))
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
 
 
 # --- compositing: crop + localized text + logo (G1 · P1) ---------------------
@@ -125,28 +184,55 @@ def _wrap(text: str, font, max_w: float, draw) -> str:
     return "\n".join(filter(None, lines))
 
 
-def compose(hero_png: bytes, ratio: str, headline: str) -> bytes:
-    """Cover-crop the hero to the ratio, overlay the localized headline, place the logo."""
+def _fit(text: str, max_w: float, max_h: float, draw, hi: int) -> tuple:
+    """Largest font (≤hi px) at which the wrapped text fits the box. Returns (font, wrapped)."""
+    for size in range(hi, 13, -2):  # ponytail: coarse 2px step search, fine for a few sizes
+        font = _font(size)
+        wrapped = _wrap(text, font, max_w, draw)
+        tb = draw.multiline_textbbox((0, 0), wrapped, font=font, spacing=6)
+        if tb[2] - tb[0] <= max_w and tb[3] - tb[1] <= max_h:
+            return font, wrapped
+    return _font(14), _wrap(text, _font(14), max_w, draw)
+
+
+def compose(hero_png: bytes, ratio: str, texts: dict, cells: list[dict]) -> bytes:
+    """Full-bleed hero + grid-placed overlays. `texts` = {"headline":..., "cta":...}; each cell
+    (logo/headline/product/cta) is remapped to this ratio's grid and rendered into its box.
+    Copy is rendered here by Pillow — never by the image model — so it's exact and legible."""
     w, h = RATIOS[ratio]
+    rows, cols = GRIDS[ratio]
     img = ImageOps.fit(Image.open(io.BytesIO(hero_png)).convert("RGB"), (w, h),
                        method=Image.LANCZOS)  # ImageOps.fit = centered cover-crop
     draw = ImageDraw.Draw(img, "RGBA")
+    logo_file = BRAND / "logo.png"
 
-    font = _font(max(28, int(h * 0.06)))
-    text = _wrap(headline, font, w * 0.9, draw)
-    tb = draw.multiline_textbbox((0, 0), text, font=font, spacing=8)
-    th = tb[3] - tb[1]
-    band = h - th - int(h * 0.10)
-    draw.rectangle([0, band, w, h], fill=(0, 0, 0, 140))  # legibility scrim
-    draw.multiline_text((w / 2, band + int(h * 0.04)), text, font=font, fill="white",
-                        anchor="ma", align="center", spacing=8)
+    for c in cells:
+        top, left, ch, cw = _remap_cell(c, rows, cols)
+        x0, y0, bw, bh = left * w, top * h, cw * w, ch * h
+        pad = min(bw, bh) * 0.12
 
-    logo = BRAND / "logo.png"
-    if logo.exists():
-        lg = Image.open(logo).convert("RGBA")
-        lw = int(w * 0.18)
-        lg = lg.resize((lw, int(lw * lg.height / lg.width)), Image.LANCZOS)
-        img.paste(lg, (int(w * 0.04), int(h * 0.04)), lg)
+        if c["kind"] == "headline" and texts.get("headline"):
+            draw.rectangle([0, y0, w, y0 + bh], fill=(0, 0, 0, 140))  # full-width legibility scrim
+            font, txt = _fit(texts["headline"], w * 0.9, bh - 2 * pad, draw, int(h * 0.07))
+            draw.multiline_text((w / 2, y0 + bh / 2), txt, font=font, fill="white",
+                                anchor="mm", align="center", spacing=6)
+
+        elif c["kind"] == "cta" and texts.get("cta"):
+            font, txt = _fit(texts["cta"], bw - 2 * pad, bh - 2 * pad, draw, int(h * 0.045))
+            tb = draw.multiline_textbbox((0, 0), txt, font=font, spacing=4)
+            tw, thh = tb[2] - tb[0], tb[3] - tb[1]
+            cx, cy = x0 + bw / 2, y0 + bh / 2
+            pill = [cx - tw / 2 - pad, cy - thh / 2 - pad / 2,
+                    cx + tw / 2 + pad, cy + thh / 2 + pad / 2]
+            draw.rounded_rectangle(pill, radius=(pill[3] - pill[1]) / 2, fill=_hex(brandkit()["colors"][0]))
+            draw.text((cx, cy), txt, font=font, fill="white", anchor="mm")
+
+        elif c["kind"] == "logo" and logo_file.exists():
+            lg = Image.open(logo_file).convert("RGBA")
+            scale = min((bw - 2 * pad) / lg.width, (bh - 2 * pad) / lg.height)
+            lg = lg.resize((max(1, int(lg.width * scale)), max(1, int(lg.height * scale))), Image.LANCZOS)
+            img.paste(lg, (int(x0 + (bw - lg.width) / 2), int(y0 + (bh - lg.height) / 2)), lg)
+        # "product" cells are the full-bleed hero itself — nothing to draw.
 
     buf = io.BytesIO()
     img.save(buf, "PNG")
@@ -179,13 +265,27 @@ def legal_check(text: str) -> dict:
 # --- fan-out + output --------------------------------------------------------
 
 def expand(ideation: dict) -> list[dict]:
-    """Cartesian product: products × ratios × locales → one job per creative."""
+    """Cartesian product: products × ratios × locales → one job per creative.
+
+    Folds in the product's selected layout: the note enriches the image prompt; headline_pos,
+    logo_corner and the wireframe ascii ride along for compose()/the reference image.
+    """
     jobs = []
     for p in ideation["products"]:
+        layouts = p.get("layouts") or []
+        lay = layouts[p.get("selected_layout", 0)] if layouts else {}
+        cells = lay.get("cells", [])
+        prompt = p["image_prompt"]
+        if cells:
+            prompt = f"{prompt} Composition: {describe_cells(cells)}."
+        if lay.get("note"):
+            prompt = f"{prompt} {lay['note']}."
         for ratio in RATIOS:
             for c in p["messages"]:
-                jobs.append({"product": p["product"], "image_prompt": p["image_prompt"],
-                             "ratio": ratio, "locale": c["locale"], "headline": c["headline"]})
+                jobs.append({"product": p["product"], "image_prompt": prompt,
+                             "ratio": ratio, "locale": c["locale"],
+                             "headline": c["headline"], "cta": c.get("cta", ""),
+                             "cells": cells})
     return jobs
 
 
