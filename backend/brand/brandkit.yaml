@@ -1,0 +1,11 @@
+# Brand consistency lives in config, not code (G2). Edit colors/banned words freely.
+colors:
+  - "#E4002B"   # brand red
+  - "#FFD100"   # brand yellow
+banned_words:
+  - guaranteed
+  - miracle
+  - cure
+  - free money
+  - best in the world
+# font: MyBrand.ttf   # optional TTF in backend/brand/; falls back to a default font

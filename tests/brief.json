@@ -1,0 +1,8 @@
+{
+  "campaign_name": "Summer Refresh 2026",
+  "products": ["Crisp Cola", "Zesty Lemonade"],
+  "region": "Mexico",
+  "audience": "young adults at summer festivals",
+  "message": "Taste the summer",
+  "locales": ["en", "es"]
+}

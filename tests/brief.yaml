@@ -1,0 +1,10 @@
+campaign_name: Winter Warmers 2026
+products:
+  - Spiced Latte
+  - Hot Cocoa
+region: Canada
+audience: students cramming for winter finals
+message: Stay warm, stay sharp
+locales:
+  - en
+  - fr

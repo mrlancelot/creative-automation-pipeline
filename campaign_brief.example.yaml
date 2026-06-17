@@ -1,0 +1,11 @@
+# Example campaign brief (JSON works too — JSON is valid YAML).
+campaign_name: Summer Refresh 2026
+products:
+  - Crisp Cola       # pre-seeded hero in assets/crisp-cola/ → reused (no generation)
+  - Zesty Lemonade   # no asset → generated (Replicate, or placeholder offline)
+region: Mexico
+audience: young adults 18-29 who love bold flavors
+message: Taste the summer
+locales:
+  - en
+  - es
