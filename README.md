@@ -9,6 +9,11 @@ checks, and saves everything to disk with paths tracked in **SQLite**.
 
 See [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) for the design rationale.
 
+## Demo
+
+▶ **[Watch the 2-minute demo](./demovideo/demo.mp4)** (`demovideo/demo.mp4`) — brief upload →
+grid-layout ideation → generate → results.
+
 ## Runs with zero API keys
 
 By default (no `.env`) the app is fully offline: a deterministic **stub ideation** stands in
